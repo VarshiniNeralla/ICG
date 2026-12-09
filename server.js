@@ -791,8 +791,24 @@ app.get('/api/stats', requireAdmin, async (req, res) => {
 
         const ageOtherBreakdownObj = formatGroup(ageOtherBreakdown);
 
+        // Per-site counts for Today / This Week / This Month, so the "Sites Active" card can follow
+        // the "View stats for" selector. Same windows as the today/week/month counts above.
+        // Opt-in (?sitePeriods=1) because only the dashboard's main load needs it.
+        let bySitePeriods = {};
+        if (req.query.sitePeriods === '1') {
+            const siteCountsSince = (start) => Employee.aggregate([
+                { $match: { ...baseFilter, createdAt: { ...(baseFilter.createdAt || {}), ...toClamp, $gte: start } } },
+                { $group: { _id: '$site', count: { $sum: 1 } } }
+            ], { maxTimeMS: 5000 }).then(formatGroup);
+            const [bySiteToday, bySiteWeek, bySiteMonth] = await Promise.all([
+                siteCountsSince(startOfDay), siteCountsSince(startOfWeek), siteCountsSince(startOfMonth)
+            ]);
+            bySitePeriods = { bySiteToday, bySiteWeek, bySiteMonth };
+        }
+
         res.json({
             total, today, week, month,
+            ...bySitePeriods,
             byContractor: formatContractorGroup(byContractor),
             ageOtherBreakdown: ageOtherBreakdownObj,
             bySite: formatGroup(bySite),
@@ -800,6 +816,61 @@ app.get('/api/stats', requireAdmin, async (req, res) => {
             byState: formatGroup(byState),
             byDistrict: formatGroup(byDistrict),
             byAgeGroup: byAgeGroupObj
+        });
+    } catch (err) {
+        console.error(err.message); res.status(500).json({ error: 'Internal server error' });
+    }
+});
+
+// MONTHLY TREND (admin only) — passes generated per calendar month for one year.
+// Months are bucketed in India time so a pass made at 11pm IST on the 31st counts in that month.
+const TREND_TZ = 'Asia/Kolkata';
+const TREND_TZ_OFFSET = '+05:30';
+app.get('/api/stats/monthly', requireAdmin, async (req, res) => {
+    try {
+        const istParts = new Intl.DateTimeFormat('en-US', { timeZone: TREND_TZ, year: 'numeric', month: 'numeric' })
+            .formatToParts(new Date());
+        const currentYear = parseInt(istParts.find(p => p.type === 'year').value, 10);
+        const currentMonth = parseInt(istParts.find(p => p.type === 'month').value, 10);
+
+        let year = parseInt(req.query.year, 10);
+        if (!Number.isInteger(year) || year < 2000 || year > 2100) year = currentYear;
+
+        // Site-restricted admin is locked to their site; super admin may pass ?site=
+        const siteFilter = {};
+        if (req.userSession.site) siteFilter.site = req.userSession.site;
+        else if (typeof req.query.site === 'string' && req.query.site) siteFilter.site = req.query.site;
+
+        const start = new Date(`${year}-01-01T00:00:00${TREND_TZ_OFFSET}`);
+        const end = new Date(`${year + 1}-01-01T00:00:00${TREND_TZ_OFFSET}`);
+
+        const [monthRows, yearRows, sites] = await Promise.all([
+            Employee.aggregate([
+                { $match: { ...siteFilter, createdAt: { $gte: start, $lt: end } } },
+                { $group: { _id: { $month: { date: '$createdAt', timezone: TREND_TZ } }, count: { $sum: 1 } } }
+            ], { maxTimeMS: 5000 }),
+            Employee.aggregate([
+                { $match: { ...siteFilter, createdAt: { $type: 'date' } } },
+                { $group: { _id: { $year: { date: '$createdAt', timezone: TREND_TZ } } } }
+            ], { maxTimeMS: 5000 }),
+            req.userSession.site ? Promise.resolve([]) : Employee.distinct('site')
+        ]);
+
+        const months = new Array(12).fill(0);
+        monthRows.forEach(r => { if (r._id >= 1 && r._id <= 12) months[r._id - 1] = r.count; });
+
+        const years = new Set(yearRows.map(r => r._id).filter(Number.isInteger));
+        years.add(currentYear);
+        years.add(year);
+
+        // Last month that has actually happened in that year (future months are not plotted)
+        const maxMonth = year < currentYear ? 12 : (year === currentYear ? currentMonth : 0);
+
+        res.json({
+            year, months, maxMonth,
+            total: months.reduce((s, n) => s + n, 0),
+            years: [...years].sort((a, b) => b - a),
+            sites: sites.filter(s => typeof s === 'string' && s.trim()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }))
         });
     } catch (err) {
         console.error(err.message); res.status(500).json({ error: 'Internal server error' });

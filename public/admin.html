@@ -162,6 +162,21 @@
                 </div>
             </div>
 
+            <!-- Month-on-month trend (independent of the retention window) -->
+            <div class="chart-card trend-card" id="trendCard">
+                <div class="chart-card-header">
+                    <div>
+                        <h3 class="chart-title">Month-on-Month Trend</h3>
+                        <p class="chart-subtitle" id="trendSubtitle">Passes generated per month</p>
+                    </div>
+                    <div class="trend-controls">
+                        <div id="trendSiteFilter" class="chart-site-filter" style="display:none;"></div>
+                        <select id="trendYearSelect" class="site-select" aria-label="Select year"></select>
+                    </div>
+                </div>
+                <div class="chart-area trend-area" id="trendChartArea"></div>
+            </div>
+
             <!-- Charts -->
             <div class="chart-grid" id="dashChartGrid">
                 <div class="chart-card chart-card--site" id="siteChartCard">

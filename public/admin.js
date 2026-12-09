@@ -197,9 +197,12 @@ let _activePeriod = 'day';
 async function loadDashboard() {
     _contractorSiteFilter = null;
     _siteStatsCache = {};
+    // The chart dropdowns are rebuilt on "All sites" below, so reset the trend's site to match.
+    _trend.site = null;
+    { const trendSel = document.querySelector('#trendSiteFilter select'); if (trendSel) trendSel.value = ''; }
     try {
         const cutoff = getRetentionCutoff();
-        const url = cutoff ? `${API}/api/stats?from=${cutoff}` : `${API}/api/stats`;
+        const url = `${API}/api/stats?sitePeriods=1${cutoff ? `&from=${cutoff}` : ''}`;
         const resp = await fetch(url, { headers: adminHeaders() });
         if (handleAuthError(resp)) return;
         if (!resp.ok) { console.error('Stats fetch failed:', resp.status); return; }
@@ -247,6 +250,7 @@ async function loadDashboard() {
 
         renderDashStats();
         renderDashPeriod();
+        loadTrend();
 
         // Site chart: super admin only
         const siteChartCard = document.getElementById('siteChartCard');
@@ -281,6 +285,138 @@ async function loadDashboard() {
         }
 
     } catch (err) { console.error('Dashboard load failed:', err); }
+}
+
+// ─── MONTH-ON-MONTH TREND ──────────────────────────────────────────
+// Compact line graph of passes generated per month for the chosen year (and site).
+// Independent of the retention setting: it always covers the whole selected year.
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const _trend = { year: null, site: null, data: null, siteBuilt: false, wired: false, reqId: 0 };
+const passWord = (n) => `${n} pass${n === 1 ? '' : 'es'}`;
+
+// Round the y-axis top up to a tidy value (5, 10, 20, 50, 100...) so gridlines read cleanly.
+function niceAxis(max) {
+    if (max <= 5) return { top: 5, step: 1 };
+    const rough = max / 4;
+    const pow = Math.pow(10, Math.floor(Math.log10(rough)));
+    const norm = rough / pow;
+    const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * pow;
+    return { top: Math.ceil(max / step) * step, step };
+}
+
+async function loadTrend() {
+    const area = document.getElementById('trendChartArea');
+    if (!area) return;
+    if (!_trend.wired) {
+        _trend.wired = true;
+        document.getElementById('trendYearSelect').onchange = (e) => {
+            _trend.year = parseInt(e.target.value, 10);
+            loadTrend();
+        };
+        // Redraw at the new width when the window is resized (the chart is drawn in real pixels)
+        let resizeTimer;
+        window.addEventListener('resize', () => {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(renderTrendChart, 150);
+        });
+    }
+
+    const reqId = ++_trend.reqId;
+    const params = new URLSearchParams();
+    if (_trend.year) params.set('year', _trend.year);
+    if (_trend.site) params.set('site', _trend.site);
+    try {
+        const resp = await fetch(`${API}/api/stats/monthly?${params}`, { headers: adminHeaders() });
+        if (handleAuthError(resp)) return;
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const data = await resp.json();
+        if (reqId !== _trend.reqId) return; // a newer request superseded this one
+        _trend.data = data;
+        _trend.year = data.year;
+
+        const yearSel = document.getElementById('trendYearSelect');
+        yearSel.innerHTML = data.years.map(y => `<option value="${y}"${y === data.year ? ' selected' : ''}>${y}</option>`).join('');
+        buildTrendSiteFilter(data.sites || []);
+
+        document.getElementById('trendSubtitle').textContent =
+            `${passWord(data.total)} in ${data.year}${_trend.site ? ' · ' + _trend.site : ''}`;
+        renderTrendChart();
+    } catch (err) {
+        console.error('Trend load failed:', err);
+        if (reqId === _trend.reqId) area.innerHTML = '<div class="hchart-empty">Could not load the monthly trend</div>';
+    }
+}
+
+// Point the trend at a site. Called by the trend's own dropdown and by every other site
+// dropdown on the dashboard, which keeps the trend's dropdown showing the same site.
+function setTrendSite(site) {
+    site = site || null;
+    if (_trend.site === site) return;
+    _trend.site = site;
+    const sel = document.querySelector('#trendSiteFilter select');
+    if (sel) sel.value = site || '';
+    loadTrend();
+}
+
+function buildTrendSiteFilter(sites) {
+    const wrap = document.getElementById('trendSiteFilter');
+    if (!wrap) return;
+    if (!isSuperAdmin() || sites.length < 2) { wrap.style.display = 'none'; return; }
+    if (_trend.siteBuilt) return; // keep the existing dropdown (and its focus/selection) across reloads
+    _trend.siteBuilt = true;
+    wrap.style.display = 'block';
+    wrap.innerHTML = siteSelectHtml(sites, _trend.site, '');
+    wrap.querySelector('select').onchange = (e) => setTrendSite(e.target.value || null);
+}
+
+function renderTrendChart() {
+    const area = document.getElementById('trendChartArea');
+    const d = _trend.data;
+    if (!area || !d) return;
+
+    // Drawn in real pixels at a fixed small height, so text stays crisp and the chart never balloons
+    const W = Math.max(320, Math.floor(area.clientWidth || 640)), H = 210;
+    const L = 40, R = 16, T = 22, B = 26;
+    const iw = W - L - R, ih = H - T - B, colW = iw / 12;
+    const { top, step } = niceAxis(Math.max(0, ...d.months));
+    const x = (i) => L + colW * (i + 0.5);
+    const y = (v) => T + ih - (v / top) * ih;
+    const base = T + ih;
+
+    let grid = '';
+    for (let v = 0; v <= top; v += step) {
+        grid += `<line class="trend-grid-line" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"></line>` +
+                `<text class="trend-axis-label" x="${L - 6}" y="${y(v) + 3.5}" text-anchor="end">${v}</text>`;
+    }
+
+    const pts = [];
+    for (let i = 0; i < d.maxMonth; i++) pts.push([x(i), y(d.months[i])]);
+    const linePath = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
+    const areaPath = pts.length > 1
+        ? `${linePath} L${pts[pts.length - 1][0].toFixed(1)},${base} L${pts[0][0].toFixed(1)},${base} Z` : '';
+
+    let marks = '';
+    for (let i = 0; i < 12; i++) {
+        const active = i < d.maxMonth; // future months in the current year: label only
+        marks += `<text class="trend-axis-label${active ? '' : ' trend-axis-label--future'}" x="${x(i)}" y="${H - 8}" text-anchor="middle">${MONTH_SHORT[i]}</text>`;
+        if (!active) continue;
+        const v = d.months[i];
+        marks += `<g><title>${MONTH_LONG[i]} ${d.year}: ${passWord(v)}</title>
+            <circle class="trend-dot" cx="${x(i)}" cy="${y(v)}" r="3.5"></circle>
+            <text class="trend-value" x="${x(i)}" y="${y(v) - 9}">${v}</text></g>`;
+    }
+
+    area.innerHTML = `<svg class="trend-svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Passes generated per month in ${d.year}">
+        <defs><linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stop-color="#1a3c6e" stop-opacity="0.14"></stop>
+            <stop offset="1" stop-color="#1a3c6e" stop-opacity="0"></stop>
+        </linearGradient></defs>
+        ${grid}
+        ${areaPath ? `<path d="${areaPath}" fill="url(#trendFill)"></path>` : ''}
+        ${pts.length > 1 ? `<path class="trend-line" d="${linePath}"></path>` : ''}
+        ${marks}
+    </svg>`;
 }
 
 function renderDashStats() {
@@ -341,6 +477,7 @@ function buildContractorSiteFilter(bySite) {
 
 async function selectContractorSite(site) {
     _contractorSiteFilter = site;
+    setTrendSite(site);
     if (!site) {
         renderHorizontalChart('contractorChartArea', _dashData.byContractor || {}, 'contractorChartSubtitle');
         document.getElementById('contractorChartSubtitle').textContent = 'All records';
@@ -383,6 +520,7 @@ function buildChartSiteFilter(wrapId, bySite, renderFn) {
     wrap.innerHTML = siteSelectHtml(sites, null, '');
     wrap.querySelector('select').onchange = async (e) => {
         const site = e.target.value || null;
+        setTrendSite(site); // keep the month-on-month trend on the same site
         if (!site) { renderFn(_dashData, null); return; }
         const data = await fetchSiteStats(site);
         if (data) renderFn(data, site);
@@ -456,12 +594,14 @@ async function renderDashPeriod() {
         return;
     }
 
-    let value, periodLabel, subLabel;
+    let value, periodLabel, subLabel, periodSites;
     if (_activePeriod === 'day') {
+        periodSites = _dashData.bySiteToday;
         value = _dashData.today || 0;
         periodLabel = 'Today';
         subLabel = now.toLocaleDateString('en-US', dateOpt);
     } else if (_activePeriod === 'week') {
+        periodSites = _dashData.bySiteWeek;
         value = _dashData.week || 0;
         periodLabel = 'This Week';
         const first = now.getDate() - now.getDay();
@@ -469,6 +609,7 @@ async function renderDashPeriod() {
         const d1 = new Date(now.getFullYear(), now.getMonth(), first + 6);
         subLabel = `${d0.toLocaleDateString('en-US', dateOpt)} – ${d1.toLocaleDateString('en-US', dateOpt)}`;
     } else {
+        periodSites = _dashData.bySiteMonth;
         value = _dashData.month || 0;
         periodLabel = 'This Month';
         subLabel = now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
@@ -477,7 +618,8 @@ async function renderDashPeriod() {
     document.getElementById('labelPeriod').textContent = periodLabel;
     document.getElementById('labelPeriodSub').textContent = subLabel;
     animateCounter(document.getElementById('statPeriod'), value);
-    if (isSuperAdmin()) renderSiteCountGrid(_dashData.bySite || {});
+    // "Sites Active" follows the selected period (not the whole retention window)
+    if (isSuperAdmin()) renderSiteCountGrid(periodSites || {});
 }
 
 const CHART_COLORS = ['#1a3c6e', '#10b981', '#6366f1', '#f59e0b', '#ef4444', '#8b5cf6', '#c8a45a', '#ec4899'];

@@ -1475,6 +1475,15 @@
         ctx.restore();
     }
 
+    /* Aadhar as printed on the card: first 2 and last 2 digits visible, the rest masked with "X"
+       (802937984398 -> 80XXXXXXXX98). Stored data is never changed; only the printed card is masked. */
+    function maskAadhar(value) {
+        const s = String(value == null ? '' : value).replace(/\s+/g, '');
+        if (!s) return '';
+        if (s.length <= 4) return 'X'.repeat(s.length);
+        return s.slice(0, 2) + 'X'.repeat(s.length - 4) + s.slice(-2);
+    }
+
     /* Anti-tamper security seal: straddles the photo corner (half on photo, half off) so a swapped
        photo must also re-create the seal. Hologram-style conic gradient + guilloche rosette +
        initials-only ring text (full site name is never printed). `phase` varies the two seals. */
@@ -1595,7 +1604,7 @@
             data.subContractorContact || data.thekedarContact || data.supervisorContact || ''
         ).trim();
         const items = [
-            { l: 'AADHAR', v: data.aadhar || '', x: 65 }, { l: 'GENDER', v: data.gender || '', x: 620 },
+            { l: 'AADHAR', v: maskAadhar(data.aadhar), x: 65 }, { l: 'GENDER', v: data.gender || '', x: 620 },
             { l: 'D.O.B-AGE', v: `${formatDate(data.dob)}-${data.age || ''}y`, x: 65 }, { l: 'BLOOD GROUP', v: data.bloodGroup || '', x: 620 },
             { l: 'D.O.I', v: formatDate(data.doi), x: 65 }, { l: 'VALIDITY', v: formatDate(data.validity), x: 620 },
             { l: 'SUPERVISOR CONTACT', v: supervisorContact, x: 65 }, { l: 'CONTACT', v: data.contact || '', x: 620 }

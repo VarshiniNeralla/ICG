@@ -3022,3 +3022,21 @@ input.manage-select-check {
         transition-duration: 0.01ms !important;
     }
 }
+
+/* ─── MONTH-ON-MONTH TREND ──────────────────────────────────────── */
+.trend-card { margin-bottom: 1.75rem; padding-bottom: 1.1rem; }
+.trend-card .chart-card-header { flex-wrap: nowrap; align-items: center; margin-bottom: 0.6rem; padding-bottom: 0.7rem; }
+.trend-controls { display: flex; align-items: center; flex-wrap: nowrap; gap: 0.5rem; margin-left: auto; }
+.trend-area { min-height: 0; width: 100%; }
+.trend-svg { display: block; }
+.trend-grid-line { stroke: #e8edf5; stroke-width: 1; }
+.trend-axis-label { font-size: 10.5px; fill: var(--text-light); font-family: inherit; }
+.trend-axis-label--future { fill: #cbd5e1; }
+.trend-line { fill: none; stroke: var(--primary); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.trend-dot { fill: #fff; stroke: var(--primary); stroke-width: 2; }
+.trend-value { font-size: 10.5px; font-weight: 700; fill: var(--primary); font-family: inherit; text-anchor: middle;
+    paint-order: stroke; stroke: #fff; stroke-width: 3px; stroke-linejoin: round; }
+@media (max-width: 640px) {
+    .trend-card .chart-card-header { flex-wrap: wrap; }
+    .trend-controls { margin-left: 0; }
+}
